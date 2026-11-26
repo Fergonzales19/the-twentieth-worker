@@ -1,0 +1,700 @@
+---
+title: "The Twentieth Worker"
+author: "Fernando Jhair Gonzales Tinoco"
+subtitle: "Payroll Bunching and Workforce Composition in Peru · Replication notebook"
+output:
+  html_document:
+    toc: true
+    code_folding: hide
+---
+
+How many enterprises report 17–20 salaried workers relative to a size distribution fitted outside the threshold region? This notebook reconstructs the headline figure, model checks, firm-deletion diagnostics and fee-based worker estimates. Years refer to employment. The primary sample uses the public ENE files for 2014, 2015, 2016, 2017 and 2019.
+
+To regenerate the numerical results, run `Rscript rebuild_estimates.R` from the repository root. The estimation uses base R and the bundled survey extracts. To typeset the manuscript from these results, follow the instructions in README.md. Knitting this notebook in RStudio produces an HTML version with the code, tables and diagnostics, using knitr, rmarkdown and Pandoc.
+
+```{r settings, include=FALSE}
+knitr::opts_chunk$set(echo=TRUE, warning=FALSE, message=FALSE, fig.width=8, fig.height=4.5)
+tab <- function(x,digits=2) knitr::kable(x,digits=digits,row.names=FALSE)
+options(timeout=max(300,getOption("timeout")))
+```
+
+## Survey data and definitions
+
+```{r read-data}
+# Use the packaged extracts first. Otherwise read an original local or public ZIP.
+editions <- 2015:2019
+years <- c(2014:2017, 2019)
+source_page <- "https://www.producempresarial.pe/encuestas-empresas/"
+vars <- list(
+  c("C14_COD","Factor_exp","C20"), c("CIIU_DIVISION","FACTOR_EXPANS","P15"),
+  c("M_DIVISION_CD","FACTOR_EXPANSION","P25"), c("CIIU_CD","FACTOR","P25","CIIU_CD_B"),
+  c("CODCLASE","FACTOR","TAMANO_EMP","CODCLASE_B"))
+load_wave <- function(ed) {
+  ix <- match(ed, editions)
+  design <- vars[[ix]]
+  reporting_fields <- switch(as.character(ed),
+    "2018"=c("C4P464A","C4P464B_6","C9P904_7"),
+    "2019"=c("INFORMANTE_CARGO","C8P805_MONTO03","P422_1_1","P423_1_1"), character())
+  mid <- ed %in% 2016:2018
+  if (mid) {
+    prefix <- if (ed == 2016) "M3P001A_" else "C3P301A_"
+    fields <- paste0(prefix, c(1:11,"T1","T2"))
+  } else if (ed == 2015) {
+    fields <- sprintf("M3P1_%dA",1:13)
+  } else fields <- sprintf("C3P301_TOTAL1%02d",1:15)
+  path <- file.path("data",sprintf("ENE%d.csv.gz",ed))
+  if (file.exists(path)) {
+    d <- read.csv(path,colClasses="character",na.strings=c("","NA"),check.names=FALSE)
+  } else {
+    stopifnot(requireNamespace("haven",quietly=TRUE))
+    candidates <- unlist(lapply(c("data","."),function(p)
+      Sys.glob(file.path(path.expand(p),sprintf("ENE%d*.zip",ed)))))
+    if (!length(candidates)) {
+      archive <- tempfile(fileext=".zip")
+      url <- if (ed == 2019) paste0("https://www.producempresarial.pe/wp-content/uploads/",
+        "2026/11/ENE2019_innominada_05.11.26.zip") else sprintf(
+        "https://www.producempresarial.pe/wp-content/uploads/2024/01/ENE%d_innominada.zip",ed)
+      download.file(url,archive,mode="wb",quiet=TRUE)
+    } else archive <- candidates[1]
+    members <- unzip(archive,list=TRUE)$Name
+    member <- members[grepl("[.]dta$",members,ignore.case=TRUE) & !startsWith(members,"__MACOSX")]
+    stopifnot(length(member)==1)
+    dir <- tempfile(); dir.create(dir)
+    on.exit(unlink(dir,recursive=TRUE),add=TRUE)
+    unzip(archive,files=member,exdir=dir)
+    wanted <- c(fields,design,reporting_fields)
+    d <- as.data.frame(haven::read_dta(file.path(dir,member),col_select=tidyselect::all_of(wanted),
+                                        encoding="latin1"))
+  }
+  x <- as.data.frame(lapply(d[fields],as.numeric))
+  s <- if (mid) x[[12]] else x[[6]]
+  owner <- if (mid) 6 else 7
+  broad <- rowSums(x[(owner+1):(owner+4)])
+  fee <- x[[owner+3]]
+  total <- s+x[[owner]]+broad
+  consistent <- rowSums(x[1:5])==s
+  if (mid) consistent <- consistent & x[[13]]==total
+  if (ed==2015) consistent <- consistent & x[[12]]==total
+  if (ed==2019) consistent <- consistent & x[[12]]==broad+x[[7]] &
+    x[[13]]==total & x[[15]]==total+x[[14]]
+  act <- trimws(as.character(d[[design[1]]]))
+  if (length(design)==4) {
+    old <- trimws(as.character(d[[design[4]]]))
+    pick <- !is.na(old) & nzchar(old)
+    act[pick] <- old[pick]
+  }
+  division <- if (ed %in% c(2016,2017)) sprintf("%02d",as.integer(act)) else substr(act,1,2)
+  division[is.na(division) | !grepl("^[0-9]{2}$",division)] <- "unknown"
+  weight <- as.numeric(d[[design[2]]]); size <- as.numeric(d[[design[3]]])
+  valid <- complete.cases(x) & apply(x,1,function(v) all(is.finite(v) & v>=0 & v==floor(v))) &
+    is.finite(weight) & weight>0
+  keep <- valid & !is.na(consistent) & consistent
+  dat <- data.frame(s=s,broad=broad,fee=fee,w=weight,div=division,nonmicro=size %in% 2:4)[keep,]
+  for (field in reporting_fields) dat[[field]] <- as.numeric(d[[field]])[keep]
+  list(d=dat, audit=data.frame(year=years[ix],edition=ed,rows=nrow(x),
+    incomplete_or_invalid=sum(!valid),bad_totals=sum(valid & !consistent,na.rm=TRUE),usable=nrow(dat)))
+}
+waves <- setNames(lapply(editions,load_wave),years)
+audit <- do.call(rbind,lapply(waves,"[[","audit"))
+# Survey design figures come from the linked documentation. Public and usable
+# counts come from the files read above, before and after our personnel checks.
+design_notes <- data.frame(
+  edition=2015:2019,
+  design_sample=c(19204L,19800L,22653L,14441L,13330L),
+  sales_floor_uit=c(20L,20L,13L,13L,50L),
+  uit_soles=c(3800L,3850L,3950L,4050L,4200L),
+  design_source=c(
+    "https://www.inei.gob.pe/media/MenuRecursivo/publicaciones_digitales/Est/Lib1414/libro.pdf",
+    "https://www.inei.gob.pe/descargar/encuestas/documentos/ficha_tecnica_10.pdf/",
+    "https://www.producempresarial.pe/wp-content/uploads/2024/01/Ficha-Tecnica-ENE-2017.pdf",
+    "https://www.producempresarial.pe/wp-content/uploads/2024/01/Ficha-Tecnica-ENE-2018.pdf",
+    "https://www.producempresarial.pe/wp-content/uploads/2024/07/Informe-Tecnico-de-la-Encuesta-Nacional-de-Empresas-2019.pdf"))
+coverage <- merge(audit[c("year","edition","rows","usable")],design_notes,by="edition")
+coverage$sales_floor_soles <- coverage$sales_floor_uit * coverage$uit_soles
+```
+
+```{r sample-audit}
+tab(audit,0)
+tab(coverage[c("edition","year","design_sample","rows","usable","sales_floor_uit","sales_floor_soles")],0)
+```
+
+The design sample, public-file records and usable personnel records refer to different stages. The sales floor describes the target population for the reference year. Soles equivalents use [SUNAT’s historical UIT values](https://www.sunat.gob.pe/indicestasas/uit.html). The 2019 technical report uses both inclusive and strict wording at 50 UIT. These floors describe survey coverage and are not applied again to individual records.
+
+For the 2015 edition, [INEI, p. 21](https://www.inei.gob.pe/media/MenuRecursivo/publicaciones_digitales/Est/Lib1414/libro.pdf) gives the selected sample and the 20-UIT sales floor. [PRODUCE, note to Table 23 in its pharmaceutical sector study](https://bvs.minsa.gob.pe/local/MINSA/4027.pdf) independently gives the same total as the public file before personnel checks. Dabla-Norris et al. identify the 2015 survey and 2014 reference year. Their survey description matches the design sample. It does not establish the estimation sample for their employment figure. The 2017 edition has a separate sample design and a lower sales floor.
+
+Salaried employment combines executives with permanent and temporary salaried employees and manual workers. Fee-based work is the specific category *personal de servicios por honorarios*. The sample keeps positive weights and complete personnel counts with valid subtotals.
+
+## Estimation
+
+```{r estimators}
+# With-replacement, within-industry covariance of linearized firm contributions.
+vc <- function(u,division) {
+  u <- as.matrix(u)
+  V <- matrix(0,ncol(u),ncol(u))
+  for (i in split(seq_len(nrow(u)),division)) {
+    a <- u[i,,drop=FALSE]; n <- nrow(a)
+    if (n==1) V <- V+crossprod(a) else {
+      a <- sweep(a,2,colMeans(a))
+      V <- V+(n/(n-1))*crossprod(a)
+    }
+  }
+  V
+}
+z <- qnorm(.975)
+med <- function(y,w) {
+  i <- order(y); y[i][which(cumsum(w[i]) >= sum(w)/2)[1]]
+}
+pairs <- list(figure=c(16,19,20,23),approach=c(13,16,17,20),cross=c(17,20,21,24))
+groups <- function(d,b,domain) list(domain & d$s>=b[1] & d$s<=b[2],
+                                      domain & d$s>=b[3] & d$s<=b[4])
+contrast <- function(d,b,y,domain,mean_count=FALSE) {
+  U <- matrix(0,nrow(d),2)
+  p <- n <- numeric(2); g <- groups(d,b,domain)
+  outcome <- if (mean_count) y else as.numeric(y>0)
+  for (j in 1:2) {
+    take <- g[[j]]; w <- d$w[take]; value <- outcome[take]
+    n[j] <- length(w); p[j] <- weighted.mean(value,w)
+    U[take,j] <- w*(value-p[j])/sum(w)
+  }
+  scale <- if (mean_count) 1 else 100
+  gap <- diff(p)*scale; se <- sqrt(vc(U[,2]-U[,1],d$div)[1])*scale
+  data.frame(nL=n[1],nR=n[2],left=p[1]*scale,right=p[2]*scale,
+             gap=gap,se=se,low=gap-z*se,high=gap+z*se,p=2*pnorm(-abs(gap/se)))
+}
+share_grid <- expand.grid(year=years,pair=names(pairs),outcome=c("fee","broad"),
+                           domain=c("all","over150"),quantity=c("any","count"),
+                           stringsAsFactors=FALSE)
+shares <- do.call(rbind,lapply(seq_len(nrow(share_grid)),function(i) {
+  arg <- share_grid[i,]; d <- waves[[as.character(arg$year)]]$d
+  domain <- if(arg$domain=="all") rep(TRUE,nrow(d)) else d$nonmicro
+  cbind(arg,contrast(d,pairs[[arg$pair]],d[[arg$outcome]],domain,arg$quantity=="count"))
+}))
+direct <- function(a,b) {
+  change <- b$gap-a$gap; se <- sqrt(a$se^2+b$se^2)
+  # Simultaneous 97.5% marginal intervals, valid by the union bound.
+  conservative <- qnorm(.9875)*(a$se+b$se)
+  data.frame(change=change,se_independent=se,low=change-z*se,high=change+z*se,
+             p=2*pnorm(-abs(change/se)),overlap_low=change-conservative,
+             overlap_high=change+conservative)
+}
+gap_changes <- do.call(rbind,lapply(split(shares,interaction(shares$pair,shares$outcome,
+  shares$domain,shares$quantity,drop=TRUE)),function(x) {
+   a <- x[x$year==2014,]; b <- x[x$year==2019,]
+   cbind(a[c("pair","outcome","domain","quantity")],direct(a,b))
+}))
+# Fit expanded cell totals. Inference uses firm contributions, not pseudo-observations.
+density <- function(d,spec) {
+  k <- if (spec=="wide") 8:40 else 8:35
+  in_sample <- if (spec=="over150") d$nonmicro else rep(TRUE,nrow(d))
+  w <- if (spec=="unweighted") rep(1,nrow(d)) else d$w
+  cell <- match(d$s,k)
+  counts <- vapply(k,function(j) sum(w[d$s==j & in_sample]),numeric(1))
+  X <- cbind(1,if (spec=="linear") k else log(k),as.integer(k%%5==0),as.integer(k%%10==0))
+  ref <- k<17 | k>24; A <- X[ref,,drop=FALSE]
+  fit <- glm.fit(A,counts[ref],family=quasipoisson("log"))
+  stopifnot(fit$converged,all(is.finite(fit$coefficients)))
+  pred <- as.vector(exp(X %*% fit$coefficients))
+  info <- crossprod(A,A*pred[ref])
+  left_end <- if (spec=="omit20") 19 else 20
+  windows <- list(k>=17 & k<=left_end,k>=21 & k<=24)
+  gradients <- matrix(0,length(k),2); est <- numeric(2)
+  for (j in 1:2) {
+    h <- windows[[j]]
+    observed <- sum(counts[h]); expected <- sum(pred[h]); est[j] <- log(observed/expected)
+    gradients[h,j] <- 1/observed
+    avgx <- colSums(X[h,,drop=FALSE]*pred[h])/expected
+    gradients[ref,j] <- -drop(A %*% solve(info,avgx))
+  }
+  use <- in_sample & !is.na(cell)
+  U <- matrix(0,nrow(d),2); U[use,] <- gradients[cell[use],,drop=FALSE]*w[use]
+  U <- cbind(U,U[,1]-U[,2]); est <- c(est,est[1]-est[2])
+  se <- sqrt(diag(vc(U,d$div)))
+  ci <- data.frame(window=c(if (spec=="omit20") "17-19" else "17-20","21-24","left/right"),pct=100*expm1(est),
+    low=100*expm1(est-z*se),high=100*expm1(est+z*se),p=2*pnorm(-abs(est/se)))
+  list(ci=ci,cells=data.frame(k,counts,pred))
+}
+dens <- list(); fitted_cells <- list()
+for (yr in years) for (spec in c("main","wide","linear","unweighted","over150","omit20")) {
+  d <- waves[[as.character(yr)]]$d
+  fit <- density(d,spec)
+  key <- paste(yr,spec,sep="_")
+  dens[[key]] <- cbind(year=yr,spec=spec,fit$ci)
+  fitted_cells[[key]] <- fit$cells
+}
+dens <- do.call(rbind,dens)
+```
+
+```{r median-inference}
+# Joint Gaussian CDF bands on integer counts. Project the bands onto the medians.
+# The 97.5% bands also support an overlap-agnostic change in the median gap.
+median_bands <- function(d,yr) {
+  grid <- 0:15; b <- pairs$figure; ngrid <- length(grid)
+  g <- groups(d,b,rep(TRUE,nrow(d)))
+  F <- matrix(0,ngrid,2); U <- matrix(0,nrow(d),2*ngrid); m <- numeric(2)
+  for (j in 1:2) {
+    take <- g[[j]]; w <- d$w[take]; y <- d$broad[take]
+    H <- 1*outer(y,grid,"<=")
+    F[,j] <- colSums(H*w)/sum(w); m[j] <- med(y,w)
+    U[take,seq_len(ngrid)+(j-1)*ngrid] <- sweep(H,2,F[,j])*w/sum(w)
+  }
+  V <- vc(U,d$div); e <- eigen(V,symmetric=TRUE)
+  root <- sweep(e$vectors,2,sqrt(pmax(0,e$values)),"*")
+  set.seed(90210+yr)
+  maxima <- numeric(50000)
+  for (i in seq(1,50000,by=1000)) {
+    sims <- abs(matrix(rnorm(1000*nrow(V)),1000) %*% t(root))
+    maxima[i:(i+999)] <- sims[cbind(1:1000,max.col(sims,ties.method="first"))]
+  }
+  first <- function(y) if (any(y>=.5)) grid[which(y>=.5)[1]] else Inf
+  out <- lapply(c(.95,.975), function(level) {
+    h <- unname(quantile(maxima,level))
+    lower <- apply(F+h,2,first); upper <- apply(F-h,2,first)
+    data.frame(year=yr,level=level,left=m[1],right=m[2],difference=diff(m),
+               low=lower[2]-upper[1],high=upper[2]-lower[1])
+  })
+  do.call(rbind,out)
+}
+median_table <- do.call(rbind,lapply(years,function(y) median_bands(waves[[as.character(y)]]$d,y)))
+m14 <- subset(median_table,year==2014 & level==.975)
+m19 <- subset(median_table,year==2019 & level==.975)
+median_change <- data.frame(change=m19$difference-m14$difference,
+                            low=m19$low-m14$high,high=m19$high-m14$low)
+exact_twenty <- do.call(rbind,lapply(years,function(y) {
+  d <- subset(waves[[as.character(y)]]$d,s==20)
+  drop <- which.max(d$w)
+  data.frame(year=y,respondents=nrow(d),median=med(d$broad,d$w),
+    workforce_share=100*med(d$broad/(d$s+d$broad),d$w),
+    max_weight_share=100*max(d$w)/sum(d$w),delete_largest=med(d$broad[-drop],d$w[-drop]))
+}))
+```
+
+The reference distribution fits weighted counts on sizes 8–35 outside 17–24. The main regression uses log headcount and indicators for multiples of five and ten. Intervals use within-industry firm-level linearization.
+
+```{r density-results}
+fmt <- function(x,l,h) sprintf("%.1f [%.1f, %.1f]",x,l,h)
+dens_table <- data.frame(Year=years)
+for (g in c("17-20","21-24","left/right")) {
+  x <- subset(dens,spec=="main" & window==g)
+  dens_table[[g]] <- fmt(x$pct,x$low,x$high)
+}
+tab(dens_table)
+```
+
+## Where could the excess firms come from?
+
+The mass-balance calculation compares the same 2019 weighted counts with two trends already fitted outside sizes 17–24. Each row uses its own expected counts in both windows. The interval refers to the relative concentration. The shortfall divided by the excess is descriptive and does not track individual employers.
+
+```{r mass-balance}
+compare_windows <- function(model) {
+  cells <- fitted_cells[[paste0("2019_", model)]]
+  low <- subset(cells, k >= 17 & k <= 20)
+  high <- subset(cells, k >= 21 & k <= 24)
+  observed_low <- sum(low$counts)
+  observed_high <- sum(high$counts)
+  fitted_low <- sum(low$pred)
+  fitted_high <- sum(high$pred)
+  excess <- observed_low - fitted_low
+  shortfall <- fitted_high - observed_high
+  observed_ratio <- observed_low / observed_high
+  fitted_ratio <- fitted_low / fitted_high
+  relative <- observed_ratio / fitted_ratio
+  contrast <- subset(dens, year == 2019 & spec == model & window == "left/right")
+  stopifnot(nrow(contrast) == 1, abs(relative - (1 + contrast$pct/100)) < 1e-8)
+  data.frame(spec=model, observed_low, observed_high, fitted_low, fitted_high,
+             observed_ratio, fitted_ratio, relative, ci_low=1+contrast$low/100,
+             ci_high=1+contrast$high/100, excess, shortfall, fraction=100*shortfall/excess)
+}
+mass_balance <- rbind(compare_windows("main"), compare_windows("linear"))
+tab(mass_balance, 2)
+```
+
+## The five survey waves
+
+```{r five-rounds}
+a <- subset(dens,spec=="main" & window=="17-20")
+op <- par(mar=c(4.5,4.5,1,1))
+plot(a$pct, seq_len(nrow(a)), xlim=range(a$low,a$high,0), yaxt="n",
+     xlab="Excess firms at 17-20 salaried workers (%)",ylab="",pch=19,col="#11645a")
+axis(2,at=seq_len(nrow(a)),labels=a$year,las=1)
+abline(v=0,col="gray60")
+segments(a$low,seq_len(nrow(a)),a$high,seq_len(nrow(a)),col="#11645a")
+points(a$pct,seq_len(nrow(a)),pch=19,col="#11645a")
+par(op)
+```
+
+```{r density-figure}
+op <- par(mfrow=c(1,2),mar=c(4.2,4.4,2,0.6))
+for (yr in c(2014,2019)) {
+  x <- fitted_cells[[paste0(yr,"_main")]]
+  lim <- range(c(0,x$counts,x$pred))*1.05
+  plot(x$k,x$counts,type="n",xlab="Reported salaried workers",ylab="Weighted number of firms",
+       main=yr,ylim=lim)
+  rect(16.5,0,24.5,lim[2],col="#e8f1f0",border=NA)
+  lines(x$k,x$pred,col="#a95125",lwd=2); points(x$k,x$counts,pch=16,cex=.65,col="#153c48")
+  if(yr==2019) legend("topright",c("Observed","Predicted"),pch=c(16,NA),lty=c(NA,1),
+                      col=c("#153c48","#a95125"),bty="n",cex=.75)
+}
+par(op)
+```
+
+## Concentration and influence in 2014
+
+```{r concentration-diagnostics}
+baseline <- subset(dens,spec=="main")
+# Equal weight to each comparison year. Test on the log scale used to fit intervals.
+wave_contrasts <- function(a) {
+  a <- a[order(a$year),]
+  b <- log1p(a$pct/100)
+  s <- (log1p(a$high/100)-log1p(a$low/100))/(2*qnorm(.975))
+  C <- matrix(-1/(length(b)-1),length(b),length(b)); diag(C) <- 1
+  dif <- drop(C %*% b)
+  se <- sqrt(drop((C^2) %*% s^2))
+  se_bound <- drop(abs(C) %*% s)
+  p <- 2*pnorm(-abs(dif/se))
+  data.frame(year=a$year,ratio=exp(dif),low=exp(dif-qnorm(.975)*se),
+    high=exp(dif+qnorm(.975)*se),p=p,holm=p.adjust(p,"holm"),
+    p_unknown_overlap=2*pnorm(-abs(dif/se_bound)))
+}
+tests <- lapply(split(baseline,baseline$window),wave_contrasts)
+tab(subset(tests[["left/right"]], year==2014),3)
+
+# Exact case deletion: a sampled firm enters the density model only via the
+# total survey weight at its reported size. Equal weights within size have
+# identical deletion effects. Deletions outside sizes 8-35 have zero effect.
+d14 <- waves[["2014"]]$d
+ks <- 8:35
+N <- vapply(ks,function(k) sum(d14$w[d14$s==k]),numeric(1))
+X <- cbind(1,log(ks),1*(ks%%5==0),1*(ks%%10==0))
+L <- ks %in% 17:20; H <- ks %in% 21:24; ref <- !(L|H)
+fitted_totals <- function(n) {
+  model <- glm.fit(X[ref,,drop=FALSE],n[ref],family=quasipoisson("log"))
+  stopifnot(model$converged)
+  exp(drop(X %*% model$coefficients))
+}
+p14 <- fitted_totals(N)
+ratio_est <- function(n,p) {
+  rl <- sum(n[L])/sum(p[L]); rh <- sum(n[H])/sum(p[H])
+  c(left=rl,right=rh,relative=rl/rh)
+}
+full14 <- ratio_est(N,p14)
+check <- c("17-20","21-24","left/right")
+stopifnot(max(abs(100*(full14-1)-subset(baseline,year==2014)$pct[match(check,subset(baseline,year==2014)$window)]))<1e-6)
+distinct <- unique(d14[d14$s %in% ks,c("s","w")])
+drop_one <- function(i) {
+  k <- match(distinct$s[i],ks)
+  n <- N; n[k] <- n[k]-distinct$w[i]
+  pred <- if(ref[k]) fitted_totals(n) else p14
+  ratio_est(n,pred)
+}
+deleted <- t(vapply(seq_len(nrow(distinct)),drop_one,numeric(3)))
+colnames(deleted) <- names(full14)
+delta <- abs(sweep(log(deleted),2,log(full14)))
+most <- apply(delta,2,which.max)
+audit14 <- data.frame(outcome=names(full14),full=100*(full14-1),
+ min_delete=100*(pmin(apply(deleted,2,min),full14)-1),
+ max_delete=100*(pmax(apply(deleted,2,max),full14)-1),
+ influential_size=distinct$s[most],
+ after_delete=100*(deleted[cbind(most,seq_along(full14))]-1))
+influence_summary <- data.frame(year=2014L,measure=check,
+  most_influential_size=audit14$influential_size,
+  full_ratio=as.numeric(full14),
+  ratio_after_most_influential_deletion=as.numeric(deleted[cbind(most,seq_along(full14))]))
+tab(audit14,2)
+```
+
+For 2014, deleting the most influential firm takes the relative concentration at 17–20 versus 21–24 from **`r sprintf("%.2f",subset(influence_summary,measure=="left/right")$full_ratio)`** to **`r sprintf("%.2f",subset(influence_summary,measure=="left/right")$ratio_after_most_influential_deletion)`**. Both figures are exported to `results/influence_summary.csv`.
+
+## Matched comparison around 30 workers and deletion checks
+
+Both eight-size neighborhoods are held out of the common trend. The relative estimate compares the left/right observed-to-fitted ratios around 20 and 30, with their covariance. Holm correction is across years for each contrast.
+
+```{r location-and-deletion}
+# Matched comparison around 20 and 30; one trend fitted outside both windows.
+compare_locations <- function(d, year, center=30L, k=8:42, omit=integer()) {
+  counts <- vapply(k, function(j) sum(d$w[d$s == j]), numeric(1))
+  bands <- list(17:20, 21:24, (center-3):center, (center+1):(center+4))
+  use <- !(k %in% c(unlist(bands),omit))
+  X <- cbind(1, log(k), k %% 5 == 0, k %% 10 == 0)
+  A <- X[use, , drop=FALSE]
+  model <- glm.fit(A, counts[use], family=quasipoisson("log"))
+  stopifnot(model$converged)
+  predicted <- drop(exp(X %*% model$coefficients))
+  information <- crossprod(A, A * predicted[use])
+  log_ratios <- numeric(4)
+  gradient <- matrix(0, length(k), 4)
+  for (j in seq_along(bands)) {
+    inside <- k %in% bands[[j]]
+    observed <- sum(counts[inside]); expected <- sum(predicted[inside])
+    log_ratios[j] <- log(observed/expected)
+    gradient[inside,j] <- 1/observed
+    avg_x <- colSums(X[inside, , drop=FALSE] * predicted[inside])/expected
+    gradient[use,j] <- -drop(A %*% solve(information, avg_x))
+  }
+  i <- match(d$s,k)
+  U <- matrix(0, nrow(d),4)
+  relevant <- !is.na(i)
+  U[relevant,] <- gradient[i[relevant], , drop=FALSE] * d$w[relevant]
+  contrasts <- cbind(c(1,-1,0,0), c(0,0,1,-1), c(1,-1,-1,1))
+  estimate <- drop(log_ratios %*% contrasts)
+  se <- sqrt(diag(vc(U %*% contrasts,d$div)))
+  data.frame(year,contrast=c("at20",paste0("at",center),"relative"),ratio=exp(estimate),
+    low=exp(estimate-z*se), high=exp(estimate+z*se), p=2*pnorm(-abs(estimate/se)))
+}
+locations <- do.call(rbind,lapply(years,function(y)compare_locations(waves[[as.character(y)]]$d,y)))
+locations$p_holm <- ave(locations$p,locations$contrast,FUN=function(p)p.adjust(p,"holm"))
+# Secondary location checks on identical support, excluding all three neighborhoods.
+placebo_grid <- do.call(rbind, lapply(years, function(y) {
+  do.call(rbind, lapply(c(30L,40L), function(center) {
+    fit <- compare_locations(waves[[as.character(y)]]$d, y, center, 8:52,
+                             omit=c(17:24,27:34,37:44))
+    cbind(center=center, subset(fit,contrast=="relative"))
+  }))
+}))
+placebo_grid$p_holm10 <- p.adjust(placebo_grid$p, method="holm")
+# The two largest exact deletion effects on the left window come from separate firms of size 19.
+key <- function(s,w) paste(s,format(w,digits=17,trim=TRUE,scientific=TRUE),sep="/")
+indices <- match(key(d14$s,d14$w), key(distinct$s,distinct$w))
+effects <- numeric(nrow(d14)); eligible <- !is.na(indices)
+effects[eligible] <- 100*(deleted[indices[eligible],"left"]-full14["left"])
+o <- order(abs(effects),decreasing=TRUE)
+deletion <- do.call(rbind,lapply(list(all=integer(0),first=o[1],second=o[2],both=o[1:2]),function(i) {
+  f <- density(if(length(i)) d14[-i, , drop=FALSE] else d14,"main")$ci
+  subset(f,window=="17-20")
+}))
+deletion$removed <- rownames(deletion)
+deletion_firms <- data.frame(removal_order=1:2, salaried_workers=d14$s[o[1:2]],
+                             change_in_excess_pp=effects[o[1:2]])
+influence_grid <- data.frame(min_pp=c(5,10,20,30,40), firms=sapply(c(5,10,20,30,40),function(v)sum(abs(effects)>=v)))
+headcounts <- do.call(rbind,lapply(years,function(y){
+ d <- waves[[as.character(y)]]$d
+ data.frame(year=y,fit_n=sum(d$s %in% 8:35),below_n=sum(d$s %in% 17:20),above_n=sum(d$s %in% 21:24))
+}))
+stopifnot(all(d14$s[o[1:2]]==19),nrow(locations)==15)
+```
+
+```{r location-results}
+tab(locations,3)
+tab(deletion,3)
+tab(influence_grid,0)
+```
+
+## Fee-based and other non-salaried work
+
+```{r fee-prevalence}
+x <- subset(shares,pair=="approach" & outcome=="fee" & quantity=="any" & domain=="all")
+tab(data.frame(Year=x$year,N_13_16=x$nL,N_17_20=x$nR,Pct_13_16=x$left,
+               Pct_17_20=x$right,Gap_pp_95CI=fmt(x$gap,x$low,x$high),p=x$p),3)
+```
+
+```{r alternative-comparisons}
+x <- subset(shares,outcome=="fee" & domain=="all" & quantity=="any" & pair!="approach")
+tab(data.frame(Year=x$year,Comparison=x$pair,Pct_smaller=x$left,Pct_larger=x$right,
+               Gap_pp_95CI=fmt(x$gap,x$low,x$high),p=x$p),3)
+```
+
+```{r difference-of-gaps}
+x <- subset(gap_changes,pair=="figure" & quantity=="any")
+tab(data.frame(Outcome=x$outcome,Sample=x$domain,Change_pp=x$change,
+  Independent_95CI=fmt(x$change,x$low,x$high),p_independent=x$p,
+  Unknown_overlap_95CI=fmt(x$change,x$overlap_low,x$overlap_high)),3)
+```
+
+```{r median-results}
+tab(subset(median_table,level==.95,select=-level),0)
+```
+
+```{r median-gap-change}
+tab(median_change,0)
+```
+
+```{r exactly-twenty}
+tab(exact_twenty,1)
+```
+
+```{r density-sensitivity}
+x <- subset(dens,window %in% c("17-20","17-19"))
+tab(data.frame(Year=x$year,Specification=x$spec,Headcount=x$window,
+               Excess_pct_95CI=fmt(x$pct,x$low,x$high)),2)
+```
+
+```{r mean-fee-count}
+x <- subset(shares,outcome=="fee" & quantity=="count" & domain=="all" & pair=="approach")
+tab(data.frame(Year=x$year,Mean_13_16=x$left,Mean_17_20=x$right,
+               Count_gap_95CI=fmt(x$gap,x$low,x$high)),2)
+```
+
+```{r fee-curve}
+# Weighted firm-level prevalence minus a fitted, size-standardized prevalence.
+# Outside 17-24, fit the log odds of reporting any fee-based worker. Within 17-20,
+# average predicted probabilities over the actual weighted headcounts.
+analyze <- function(d,year,spec) {
+  k <- d$s; y <- as.numeric(d$fee>0); w <- d$w
+  domain <- if (spec=="sales_above_150_UIT") d$nonmicro else rep(TRUE,length(k))
+  hi <- if (spec=="wide") 40 else 35
+  in_fit <- domain & k>=8 & k<=hi & (k<17 | k>24)
+  test <- domain & k>=17 & k<=20
+  design <- function(k) {
+    size <- if(spec=="linear_size") (k-20)/10 else log(pmax(1,k)/20)
+    X <- cbind(intercept=1,size=size)
+    if (spec=="quadratic_log_size") X <- cbind(X,size_squared=size^2)
+    if (spec!="without_round_controls") X <- cbind(X,five=1*(k%%5==0),ten=1*(k%%10==0))
+    X
+  }
+  F <- design(k[in_fit]); G <- design(k[test]); a <- w[in_fit]; b <- w[test]
+  fit <- glm.fit(x=F,y=y[in_fit],weights=a/mean(a),family=quasibinomial())
+  stopifnot(fit$converged,all(is.finite(fit$coefficients)))
+  p <- drop(plogis(F %*% fit$coefficients)); q <- drop(plogis(G %*% fit$coefficients))
+  obs <- weighted.mean(y[test],b); pred <- weighted.mean(q,b); gap <- obs-pred
+  information <- crossprod(F,F*(a*p*(1-p)))
+  grad <- colSums(G*(b*q*(1-q)))/sum(b)
+  score <- numeric(nrow(d))
+  score[in_fit] <- -a*(y[in_fit]-p)*drop(F %*% solve(information,grad))
+  score[test] <- b*(y[test]-q-gap)/sum(b)
+  variance <- sum(vapply(split(score,d$div),function(v)
+    if(length(v)==1) v^2 else length(v)*var(v),numeric(1)))
+  se <- sqrt(variance); z <- qnorm(.975)
+  ans <- data.frame(year,spec,reference_n=sum(in_fit),target_n=sum(test),observed_pct=100*obs,
+    predicted_pct=100*pred,gap_pp=100*gap,se_pp=100*se,low_pp=100*(gap-z*se),
+    high_pp=100*(gap+z*se),p=2*pnorm(-abs(gap/se)))
+  sizes <- 8:hi
+  cell <- data.frame(year,spec,size=sizes,
+    observed_pct=vapply(sizes,function(n) weighted.mean(y[k==n & domain],w[k==n & domain])*100,numeric(1)),
+    predicted_pct=100*drop(plogis(design(sizes) %*% fit$coefficients)))
+  list(estimate=ans,cells=cell)
+}
+specs <- c("main","linear_size","quadratic_log_size","wide","without_round_controls","sales_above_150_UIT")
+models <- lapply(years,function(yr) lapply(specs,function(sp)
+  analyze(waves[[as.character(yr)]]$d,yr,sp)))
+models <- do.call(c,models)
+estimates <- do.call(rbind,lapply(models,"[[","estimate"))
+cells <- do.call(rbind,lapply(models,"[[","cells"))
+```
+
+The standardized comparison uses the empirical mix of sizes 17–20 and slopes estimated outside 17–24.
+
+```{r standardized-fees}
+tab(subset(estimates,spec=="main"),2)
+```
+
+## Interpreting the 2019 difference in fee-based work
+
+This illustration assigns the full estimated excess to firms that would otherwise have reported a larger payroll. Other firms in the 17–20 group are assumed to have the same prevalence as the 13–16 group. With excess \(e\) measured as a fraction of the fitted count, the assumed share is \(s=e/(1+e)\). Dividing the observed gap and its endpoints by \(s\) holds that share fixed. The calculation does not identify the firms, propagate uncertainty in the fitted excess, or produce a confidence interval for a causal effect.
+
+```{r dilution}
+comparison <- subset(shares, year==2019 & pair=="approach" & outcome=="fee" &
+                             domain=="all" & quantity=="any")
+illustration <- subset(dens, year==2019 & spec %in% c("main","linear") & window=="17-20",
+                       select=c(year,spec,pct))
+illustration$assumed_share <- illustration$pct / (100 + illustration$pct)
+illustration$gap_pp <- comparison$gap
+illustration$scaled_gap_pp <- comparison$gap / illustration$assumed_share
+illustration$scaled_low_pp <- comparison$low / illustration$assumed_share
+illustration$scaled_high_pp <- comparison$high / illustration$assumed_share
+tab(illustration,2)
+```
+
+## How firms report the twentieth worker
+
+These exploratory checks use the paper's validity filters, employment concept and enterprise weights. For the respondent comparison the baseline count model is fitted separately within each group. Its reference sizes exclude 17–24. The target is exactly 19. The test compares log observed-to-fitted ratios, retaining both groups' firm contributions in the same industry-level variance calculation. The intervals are pointwise.
+
+```{r reporting-diagnostics}
+firms19 <- waves[["2019"]]$d
+peak <- function(domain) {
+  # Reuse the baseline cell counts and fitted means, then linearize the exact-size contrast.
+  fit <- density(firms19[domain, ,drop=FALSE], "main")$cells
+  k <- fit$k
+  reference <- k < 17 | k > 24
+  X <- cbind(1,log(k),as.integer(k %% 5 == 0),as.integer(k %% 10 == 0))
+  A <- X[reference, ,drop=FALSE]
+  information <- crossprod(A, A * fit$pred[reference])
+  target <- match(19L,k)
+  gradient <- numeric(length(k))
+  gradient[target] <- 1 / fit$counts[target]
+  gradient[reference] <- -drop(A %*% solve(information,X[target,]))
+  cell <- match(firms19$s,k)
+  use <- domain & !is.na(cell)
+  u <- numeric(nrow(firms19))
+  u[use] <- gradient[cell[use]] * firms19$w[use]
+  list(log_ratio=log(fit$counts[target]/fit$pred[target]), u=u,
+       n_at_19=sum(domain & firms19$s==19), cells=fit[fit$k %in% 17:20,])
+}
+summarize_peak <- function(estimate, influence, contrast, n=NA_integer_) {
+  se <- sqrt(vc(influence,firms19$div)[1,1])
+  data.frame(contrast=contrast,n_at_19=n,ratio=exp(estimate),
+    ratio_low=exp(estimate-z*se),ratio_high=exp(estimate+z*se),
+    p=2*pnorm(-abs(estimate/se)))
+}
+accountant <- firms19$INFORMANTE_CARGO %in% 4
+other <- firms19$INFORMANTE_CARGO %in% c(1,2,3,5)
+peak_a <- peak(accountant)
+peak_b <- peak(other)
+peaks <- rbind(
+  summarize_peak(peak_a$log_ratio,peak_a$u,"accountant",peak_a$n_at_19),
+  summarize_peak(peak_b$log_ratio,peak_b$u,"other",peak_b$n_at_19),
+  summarize_peak(peak_a$log_ratio-peak_b$log_ratio,peak_a$u-peak_b$u,"ratio_of_ratios"))
+tab(peaks)
+respondent_cells <- rbind(cbind(respondent="accountant",peak_a$cells),
+                          cbind(respondent="other",peak_b$cells))
+tab(respondent_cells)
+
+payroll_proxy <- do.call(rbind,lapply(17:23,function(k) {
+  keep <- firms19$s==k & is.finite(firms19$C8P805_MONTO03) & firms19$C8P805_MONTO03>=0
+  per_worker <- firms19$C8P805_MONTO03[keep]/(12*k)
+  data.frame(size=k,respondents=sum(keep),median_soles=med(per_worker,firms19$w[keep]))
+}))
+tab(payroll_proxy)
+
+d17 <- waves[["2017"]]$d
+within_window <- function(d) d$s>=17 & d$s<=20
+item_count <- function(year,eligible,answer,yes,window) {
+  valid <- window & eligible & !is.na(answer)
+  data.frame(year=year,eligible_with_answer=sum(valid),cited_risk=sum(valid & answer %in% yes))
+}
+invoicing <- rbind(
+  item_count(2017,d17$C4P464A %in% 2,d17$C4P464B_6,1,within_window(d17)),
+  item_count(2019,firms19$P422_1_1 %in% 2,firms19$P423_1_1,6,within_window(firms19)))
+tab(invoicing)
+prior_revenue <- data.frame(year=2017,n_in_window=sum(within_window(d17)),
+  prior_income_observed=sum(within_window(d17) & is.finite(d17$C9P904_7)))
+tab(prior_revenue)
+```
+
+In 2019, within 17–20, the highest weighted count is at `r peak_a$cells$k[which.max(peak_a$cells$counts)]` when the respondent is the accountant and at `r peak_b$cells$k[which.max(peak_b$cells$counts)]` for other respondents. Both groups show a decline from 19 to 20. The exact-size regressions estimate excess over a fitted trend. The ratio-of-ratios is `r sprintf("%.2f",peaks$ratio[3])` (95% interval `r sprintf("%.2f to %.2f",peaks$ratio_low[3],peaks$ratio_high[3])`, two-sided *p* = `r sprintf("%.2f",peaks$p[3])`). The respondent’s role does not reveal which records were consulted.
+
+The variable `C8P805_MONTO03` in the public `ENE2019_innominada_05.11.26.dta` carries the generic Stata label `03 C8P805_MONTO`. The [INEI instructions, question 805, row 03](https://www.inei.gob.pe/media/ene/Instrucciones_ENE2019.pdf) identify it as annual remuneration expense, PCGE account 621. The median was S/ `r format(round(payroll_proxy$median_soles[payroll_proxy$size==19]),big.mark=",")` at 19 and S/ `r format(round(payroll_proxy$median_soles[payroll_proxy$size==20]),big.mark=",")` at 20. The comparison is descriptive: workers omitted from both the personnel and accounting records would leave no necessary discrepancy. Dividing by twelve and by average salaried headcount gives an expense per reported salaried worker. The firm-level median is weighted and includes reported zeros. The two invoice questions have different eligibility rules and wording ([2018 questionnaire, 464B](https://www.producempresarial.pe/wp-content/uploads/2024/01/Cuestionario-ENE-2018.pdf), [2019 questionnaire, 423](https://www.producempresarial.pe/wp-content/uploads/2024/01/Cuestionario-Empresas-ENE-2019.pdf)). The 2018 edition asked non-issuers about reasons for not issuing electronic receipts in 2017 and allowed multiple responses. The 2019 edition asked issuers who had not increased issuance at the time of interview for a single reason. Counts are unweighted and specific to eligible respondents. In the 17–20 window, `r invoicing$cited_risk[1]` of `r invoicing$eligible_with_answer[1]` and `r invoicing$cited_risk[2]` of `r invoicing$eligible_with_answer[2]` cited audit risk, respectively. Neither question asked whether reporting staff to the ENE could trigger an audit.
+
+The 2018 edition contains accounting blocks for 2016 and 2017. Prior-year income was reported by `r prior_revenue$prior_income_observed` of the `r prior_revenue$n_in_window` firms in the window. The lagged-income check counts nonmissing question 904 row 07 among the analysis firms with 17–20 salaried workers in 2017. A previous income figure alone does not establish previous profits. Survey revenues and expenses do not measure firms' expected taxable profits after loss carryforwards. A sales-per-worker ratio would also rise mechanically if reported headcount fell while sales stayed fixed.
+
+
+```{r export-results, include=FALSE}
+dir.create("results",showWarnings=FALSE)
+fitted_table <- do.call(rbind,lapply(names(fitted_cells),function(n)cbind(spec=n,fitted_cells[[n]])))
+wave_tests <- do.call(rbind,lapply(names(tests),function(n)cbind(window=n,tests[[n]])))
+tables <- list(mass_balance_2019=mass_balance, respondent_cells=respondent_cells, respondent_peak=peaks, payroll_check=payroll_proxy, invoice_risk=invoicing,
+  prior_income_coverage=prior_revenue, dilution=illustration, audit=audit, wave_coverage=coverage, dens=dens, shares=shares, gap_changes=gap_changes,
+  median_table=median_table, median_change=median_change, exact_twenty=exact_twenty,
+  fitted_cells=fitted_table, locations=locations, deletions=deletion, influence_grid=influence_grid,
+  influence_summary=influence_summary, deletion_firms=deletion_firms, headcounts=headcounts, wave_tests=wave_tests, fee_curve=estimates)
+for (n in names(tables)) write.csv(tables[[n]],file.path("results",paste0(n,".csv")),row.names=FALSE)
+write.csv(placebo_grid, file.path("results","placebo_grid.csv"),row.names=FALSE)
+source("intermediation.R", local = TRUE)
+source("administrative_benchmark.R", local = TRUE)
+```
+
+
+
+### Comparison with 2016 tax records
+
+Patel and Murillo (2026, appendix B.2) report excess mass in units of the average fitted count at sizes 17, 18 and 19. Dividing their published statistic by three gives the percentage excess over the combined fitted count after multiplication by 100. The ENE calculation uses the same year, fit range (8–32), excluded window (17–24), fourth-degree trend in log counts, and separate round-number indicators. It uses survey weights and the notebook’s firm-level variance approximation. The SUNAT inputs below are published summary statistics.
+
+```{r benchmark-table}
+tab(administrative_benchmark)
+```
+
+### Applying the published trend to 2019
+
+The same settings are held fixed and the coefficients are estimated on the 2019 ENE. Here the lower window includes 20 to match the two quasi-Poisson estimates above. The additive excess-minus-shortfall contrast allows a direct check of equal mass, accounting for covariance.
+
+```{r external-mass}
+tab(mass_quartic)
+```
