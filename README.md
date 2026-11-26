@@ -5,9 +5,9 @@ Fernando Jhair Gonzales Tinoco · Working paper, version 1.1 · November 2026
 
 [Read the paper](The_Twentieth_Worker.pdf) · [Policy brief](policy/Hiring_the_Twentieth_Worker.pdf) · [ENE replication notebook](Peru_20_workers.Rmd)
 
-In Peru, several labor obligations change around twenty employees. In the 2019 National Enterprise Survey, there were 2.80 times as many employers with 17–20 salaried workers as with 21–24. Three estimates of the underlying distribution agree that the drop through twenty is unusually steep. They differ sharply on how much of the excess below has a counterpart above. For every hundred excess firms with 17–20 workers, the estimates imply one, 31, or 103 missing firms with 21–24.
+### Abstract
 
-The analysis draws on five rounds of the *Encuesta Nacional de Empresas* (ENE), covering employment in 2014, 2015, 2016, 2017 and 2019. A separate survey, the *Encuesta Económica Anual* (EEA), follows firms across four quarters of 2019.
+In Peru, employers must form a safety committee at twenty workers and share profits above twenty. In 2026, the OECD recommended redesigning profit sharing to avoid the jump at that size. I study how firms are distributed around this threshold using five rounds of the National Enterprise Survey (2014-2019). In every round there are more firms with 17-20 salaried workers than neighboring sizes predict. In 2019 there were 2.8 firms at 17-20 for each firm at 21-24, against 1.4 to 1.7 under three alternative trends. In 2016, tax records show a smaller estimated excess at 17-19 workers than the survey does at those same sizes. Fee-based work shows no consistent rise as firms approach twenty. In 2019 the share of firms using it differs by 0.8 percentage points from firms with 13-16 workers (95 percent interval -9.7 to 11.4). In quarterly data, firms at nineteen workers grow about as often as firms at 16-18, a difference of 0.9 points (-4.9 to 6.6). The size distribution does not reveal how many jobs were forgone.
 
 ### Reproduce the ENE estimates
 

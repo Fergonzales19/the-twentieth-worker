@@ -55,15 +55,16 @@ def main(results, out):
     p.title("The Twentieth Worker", "Payroll Bunching and Workforce Composition in Peru",
             "Fernando Jhair Gonzales Tinoco", "Working paper, version 1.1 · November 2026")
     p.abstract(
-        f"Peruvian firms cluster just below or at twenty salaried workers, where several labor obligations change. "
-        f"I use five enterprise surveys to ask how much of that concentration can be traced to firms missing immediately above twenty. "
-        f"In 2019 there were {number(base,'observed_ratio',2)} times as many employers with 17–20 salaried workers as with 21–24. "
-        f"All three estimates of the underlying size distribution imply a smaller ratio. "
-        f"Depending on the fitted trend, the shortfall at 21–24 accounts for {pc(quartic['fraction'])} to {pc(alt['fraction'])} of the excess at 17–20. "
-        "Across the five surveys, firms approaching twenty show no consistent increase in their use of fee-based workers. "
-        f"In a separate survey for 2019, payroll grew the following quarter in {number(payroll,'observed_pct_19')}% of intervals starting at nineteen workers and {number(payroll,'observed_pct_ref')}% of those starting at sixteen to eighteen. "
-        f"The 95% interval for the difference runs from {number(payroll,'lo95')} to {number(payroll,'hi95')} percentage points. "
-        "The concentration around twenty is easier to measure than the hiring response behind it.",
+        "In Peru, employers must form a safety committee at twenty workers and share profits above twenty. "
+        "In 2026, the OECD recommended redesigning profit sharing to avoid the jump at that size. "
+        "I study how firms are distributed around this threshold using five rounds of the National Enterprise Survey (2014-2019). "
+        "In every round there are more firms with 17-20 salaried workers than neighboring sizes predict. "
+        f"In 2019 there were {float(base['observed_ratio']):.1f} firms at 17-20 for each firm at 21-24, against {float(base['fitted_ratio']):.1f} to {float(quartic['fitted_ratio']):.1f} under three alternative trends. "
+        "In 2016, tax records show a smaller estimated excess at 17-19 workers than the survey does at those same sizes. "
+        "Fee-based work shows no consistent rise as firms approach twenty. "
+        f"In 2019 the share of firms using it differs by {float(fee['gap']):.1f} percentage points from firms with 13-16 workers (95 percent interval {float(fee['low']):.1f} to {float(fee['high']):.1f}). "
+        f"In quarterly data, firms at nineteen workers grow about as often as firms at 16-18, a difference of {float(payroll['gap_pp']):.1f} points ({float(payroll['lo95']):.1f} to {float(payroll['hi95']):.1f}). "
+        "The size distribution does not reveal how many jobs were forgone.",
         "Firm size, labor regulation, bunching, fee-based work, Peru", "J23, J38, L25")
     p.page()
     p.h1("1   Introduction")
@@ -170,7 +171,7 @@ def main(results, out):
     p.page()
     p.h1("References")
     for text, url in REFERENCES:
-        if text.startswith("Patel,"):
+        if text.startswith("Onji,"):
             p.page()
             p.h2("References (continued)")
         p.reference(text,url)
@@ -226,6 +227,7 @@ REFERENCES = [
     ("Ministerio de la Producción and INEI. Ficha técnica: Encuesta Nacional de Empresas 2018, sec. 7.4 (Tamaño de la muestra).", "https://www.producempresarial.pe/wp-content/uploads/2024/01/Ficha-Tecnica-ENE-2018.pdf"),
     ("Ministerio de la Producción (PRODUCE) and INEI. Encuesta Nacional de Empresas. Public microdata, questionnaires, and survey documentation for releases 2015–2019.", "https://www.producempresarial.pe/encuestas-empresas/"),
     ("Ñopo, H. 2021. Políticas de protección social y laboral en el Perú. Una espiral de buenas intenciones, malos resultados y peores respuestas. GRADE, Documento de Investigación 115.", "https://www.grade.org.pe/wp-content/uploads/GRADEdi115.pdf"),
+    ("OECD. 2026. OECD Tax Policy Reviews: Peru 2026, chapter 4. Paris: OECD Publishing.", "https://doi.org/10.1787/47e6c63e-en"),
     ("Onji, K. 2009. “The Response of Firms to Eligibility Thresholds: Evidence from the Japanese Value-Added Tax.” Journal of Public Economics 93 (5–6): 766–775.", "https://doi.org/10.1016/j.jpubeco.2008.12.003"),
     ("Patel, E., and D. Murillo. 2026. “The Aggregate Effects of Enforcing Labor Regulations.” Columbia University, working paper, sec. 5.4 and appendices B.2 and C.1.", "https://www.eshaanpatel.com/JMP.pdf"),
     ("Peru. 1993. Ley 26272, arts. 11–13. Ley del Servicio Nacional de Adiestramiento en Trabajo Industrial.", "https://leyes.congreso.gob.pe/Documentos/Leyes/26272.pdf"),
